@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portail des données du Maroc</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#183044;background:#f4f7fa}
+body{margin:0}header{background:#123b56;color:white;padding:24px 18px}
+header h1{margin:0 0 6px;font-size:1.5rem}header p{margin:0;color:#d7e6ef}
+main{max-width:1100px;margin:auto;padding:16px}
+.panel{background:white;border:1px solid #dce5ec;border-radius:14px;padding:16px;margin:14px 0;box-shadow:0 2px 8px #16384a0b}
+.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+select,input,button{padding:10px;border:1px solid #cbd7df;border-radius:8px;font:inherit}
+button{background:#12618a;color:white;border:0;cursor:pointer}
+#status{font-size:.92rem;color:#536878;margin-top:10px}
+#map{height:360px;border-radius:10px;background:#eaf0f4}
+.tablewrap{overflow:auto;max-height:430px}table{border-collapse:collapse;width:100%;font-size:.9rem}
+th,td{padding:9px;border-bottom:1px solid #e5ebef;text-align:left;white-space:nowrap}th{background:#f1f6f9;position:sticky;top:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px}
+.small{font-size:.85rem;color:#607482}
+a{color:#12618a}
+</style>
+</head>
+<body>
+<header><h1>Portail des données du Maroc</h1><p>Exploration interactive des données ouvertes via MoroccoAPI</p></header>
+<main>
+<section class="panel">
+<h2>Explorer les données</h2>
+<div class="controls">
+<label for="endpoint">Catégorie</label><select id="endpoint"><option value="">Chargement des ressources…</option></select>
+<input id="search" placeholder="Rechercher dans les résultats">
+<button id="load">Charger les données</button>
+<button id="csv">Exporter en CSV</button>
+</div>
+<div id="status">Tentative de découverte des ressources publiques de MoroccoAPI…</div>
+<p class="small">Le portail interroge directement l’API depuis votre navigateur. La disponibilité dépend des endpoints publics et des règles CORS de l’API.</p>
+</section>
+<div class="grid">
+<section class="panel"><h2>Carte</h2><div id="map"></div><p class="small">Seuls les enregistrements contenant des coordonnées géographiques peuvent apparaître ici.</p></section>
+<section class="panel"><h2>Graphique</h2><canvas id="chart" height="250"></canvas><p class="small">Répartition indicative selon les champs disponibles.</p></section>
+</div>
+<section class="panel"><h2>Tableau des résultats</h2><div class="tablewrap"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div></section>
+<section class="panel"><h2>À propos</h2><p>Interface indépendante de visualisation. Les données restent fournies par MoroccoAPI ; vérifiez la documentation de l’API pour connaître les ressources et leurs limites.</p><p><a href="https://moroccoapi.dev/" target="_blank" rel="noopener">Site MoroccoAPI</a></p></section>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script>
+const API='https://moroccoapi.dev';
+const fallback=['regions','provinces','prefectures','communes','population','indicators','hospitals','ports'];
+let rows=[], map, markers, chart;
+const $=id=>document.getElementById(id);
+function setStatus(s){$('status').textContent=s}
+async function discover(){
+ const sel=$('endpoint'); let paths=[];
+ for(const u of [API+'/openapi.json',API+'/api/openapi.json',API+'/api/v2/openapi.json']){
+  try{const r=await fetch(u);if(!r.ok)continue;const spec=await r.json();paths=Object.keys(spec.paths||{}).filter(p=>/get/i.test(JSON.stringify(spec.paths[p])));if(paths.length)break}catch(e){}
+ }
+ if(paths.length){sel.innerHTML=paths.map(p=>`<option value="${p}">${p}</option>`).join('')}
+ else{sel.innerHTML=fallback.map(p=>`<option value="/api/v2/${p}">${p}</option>`).join('');setStatus("La documentation automatique n’a pas répondu. Une liste indicative est proposée ; certains endpoints peuvent ne pas exister.")}
+}
+function arrFrom(json){if(Array.isArray(json))return json;for(const k of ['data','results','items'])if(Array.isArray(json?.[k]))return json[k];return [json]}
+function flatten(o){return Object.fromEntries(Object.entries(o||{}).map(([k,v])=>[k,typeof v==='object'&&v!==null?JSON.stringify(v):v]))}
+async function load(){
+ const path=$('endpoint').value;if(!path)return;
+ setStatus('Chargement en cours…');rows=[];
+ try{
+  let url=path.startsWith('http')?path:API+path;
+  let r=await fetch(url);if(!r.ok)throw Error('HTTP '+r.status);
+  let j=await r.json();rows=arrFrom(j).map(flatten);
+  render();setStatus(rows.length+' enregistrement(s) chargés depuis '+url);
+ }catch(e){setStatus('Impossible de charger cette ressource : '+e.message+'. Vérifiez la documentation MoroccoAPI et les autorisations CORS.');render()}
+}
+function filtered(){const q=$('search').value.toLowerCase();return rows.filter(x=>JSON.stringify(x).toLowerCase().includes(q))}
+function render(){
+ const data=filtered(), keys=[...new Set(data.flatMap(x=>Object.keys(x)))].slice(0,12);
+ $('thead').innerHTML='<tr>'+keys.map(k=>'<th>'+esc(k)+'</th>').join('')+'</tr>';
+ $('tbody').innerHTML=data.slice(0,500).map(x=>'<tr>'+keys.map(k=>'<td>'+esc(String(x[k]??''))+'</td>').join('')+'</tr>').join('');
+ if(markers)markers.clearLayers();
+ const coord=data.map(x=>({lat:+(x.latitude??x.lat??x.latitute),lng:+(x.longitude??x.lng??x.lon),label:x.name??x.nom??'Lieu'})).filter(p=>Number.isFinite(p.lat)&&Number.isFinite(p.lng)&&Math.abs(p.lat)<=90&&Math.abs(p.lng)<=180);
+ coord.forEach(p=>L.marker([p.lat,p.lng]).bindPopup(esc(String(p.label))).addTo(markers));
+ if(coord.length)map.fitBounds(markers.getBounds().pad(.15));
+ if(chart)chart.destroy();
+ const key=keys.find(k=>/region|province|ville|commune|category|type|nom/i.test(k));
+ const counts={};if(key)data.forEach(x=>{let v=String(x[key]??'Non renseigné');counts[v]=(counts[v]||0)+1});
+ chart=new Chart($('chart'),{type:'bar',data:{labels:Object.keys(counts).slice(0,12),datasets:[{label:'Nombre d’enregistrements',data:Object.values(counts).slice(0,12)}]},options:{responsive:true,plugins:{legend:{display:false}}}});
+}
+function esc(s){return s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+$('load').onclick=load;$('search').oninput=render;
+$('csv').onclick=()=>{let d=filtered(),keys=[...new Set(d.flatMap(x=>Object.keys(x)))];let csv=[keys.join(';'),...d.map(x=>keys.map(k=>'"'+String(x[k]??'').replace(/"/g,'""')+'"').join(';'))].join('\n');let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));a.download='donnees-maroc.csv';a.click();URL.revokeObjectURL(a.href)};
+map=L.map('map').setView([31.8,-6.0],5);L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'&copy; OpenStreetMap'}).addTo(map);markers=L.layerGroup().addTo(map);
+discover();
+</script>
+</body></html>
